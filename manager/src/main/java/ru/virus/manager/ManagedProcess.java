@@ -83,6 +83,13 @@ final class ManagedProcess {
         return spec;
     }
 
+    /** Что сделать перед каждым запуском (и перезапуском после падения). */
+    private volatile Runnable beforeStart = () -> { };
+
+    void beforeStart(Runnable action) {
+        this.beforeStart = action == null ? () -> { } : action;
+    }
+
     void update(ProcessSpec spec) {
         this.spec = spec;
     }
@@ -197,6 +204,13 @@ final class ManagedProcess {
             system("Не запускаю: в " + workdir() + " нет jar сервера. Нажми «Файлы» и положи туда "
                     + "содержимое папки сервера (jar, plugins, world…).");
             return;
+        }
+
+        // Перед запуском — своё дело: серверу, например, поставить свежий плагин с GitHub
+        try {
+            beforeStart.run();
+        } catch (RuntimeException e) {
+            system("Перед запуском не вышло: " + e.getMessage());
         }
 
         var command = resolvedCommand();

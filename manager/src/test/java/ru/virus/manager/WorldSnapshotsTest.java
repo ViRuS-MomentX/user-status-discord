@@ -43,13 +43,13 @@ class WorldSnapshotsTest {
     }
 
     @Test
-    void keepsOnlyLastFiveAndStaysInsideServer(@TempDir Path server) throws Exception {
+    void keepsOnlyTheLastAndStaysInsideServer(@TempDir Path server) throws Exception {
         Files.createDirectories(server.resolve("world"));
         Files.writeString(server.resolve("world/level.dat"), "мир");
         var dir = Files.createDirectories(WorldSnapshots.folder(server));
 
-        for (var i = 1; i <= 6; i++) {
-            Files.writeString(dir.resolve("2026-01-0" + i + "_10-00-00-old.zip"), "x");
+        for (var i = 1; i <= WorldSnapshots.KEEP + 1; i++) {
+            Files.writeString(dir.resolve(String.format("2026-01-%02d_10-00-00-old.zip", i)), "x");
         }
 
         WorldSnapshots.take(server, "fresh");

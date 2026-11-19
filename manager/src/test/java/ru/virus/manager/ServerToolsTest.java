@@ -119,4 +119,59 @@ class ServerToolsTest {
 
         assertEquals(List.of("node", "app.js"), ManagedProcess.withUtf8(List.of("node", "app.js"), List.of("node", "app.js")));
     }
+
+    @Test
+    void installsFromArchiveOverOldServerWithoutTheTestWorld() throws Exception {
+        Files.writeString(dir.resolve("paper-1.21.4-232.jar"), "старый");
+        for (var name : List.of("world/region", "world_nether/DIM-1", "plugins/VirusSwords")) {
+            Files.createDirectories(dir.resolve(name));
+        }
+        Files.writeString(dir.resolve("plugins/VirusSwords/config.yml"), "моё");
+        var zip = dir.resolve("server.zip");
+
+        try (var out = new java.util.zip.ZipOutputStream(Files.newOutputStream(zip))) {
+            for (var entry : List.of("paper.jar", "bukkit.yml", "eula.txt", "github-token.txt", "../evil.txt")) {
+                out.putNextEntry(new java.util.zip.ZipEntry(entry));
+                out.write(entry.getBytes());
+                out.closeEntry();
+            }
+        }
+
+        assertEquals(3, ServerTools.install(dir, zip, true));
+        assertFalse(Files.exists(dir.resolve("paper-1.21.4-232.jar")), "старый jar сервера убран");
+        assertEquals("paper.jar", ServerTools.serverJar(dir).getFileName().toString());
+        assertFalse(Files.exists(dir.resolve("world")), "тестовый мир удалён");
+        assertFalse(Files.exists(dir.resolve("github-token.txt")), "токены из архива не ставятся");
+        assertFalse(Files.exists(dir.getParent().resolve("evil.txt")));
+        assertEquals("моё", Files.readString(dir.resolve("plugins/VirusSwords/config.yml")), "настройки плагина целы");
+        assertTrue(ServerTools.installed(dir));
+    }
+
+    @Test
+    void changesMemoryAndKeepsTheRest() {
+        var spec = new ProcessSpec("test-server", "Сервер", ServerTools.tunedCommand(4), "projects/test-server",
+                false, true, true);
+        assertEquals(4, ServerTools.memory(spec));
+        var more = ServerTools.withMemory(spec, 8);
+        assertEquals(8, ServerTools.memory(more));
+        assertTrue(more.command().contains("-Xms8G"));
+        assertEquals(spec.command().size(), more.command().size());
+        assertTrue(more.command().containsAll(ServerTools.GC_FLAGS));
+
+        var plain = new ProcessSpec("s", "S", List.of("{java}", "-jar", "{jar}", "nogui"), "", false, true, true);
+        assertEquals(0, ServerTools.memory(plain));
+        assertEquals(List.of("{java}", "-Xms2G", "-Xmx2G", "-jar", "{jar}", "nogui"), ServerTools.withMemory(plain, 2).command());
+    }
+
+    @Test
+    void editsPropertiesInPlace() throws Exception {
+        Files.writeString(dir.resolve("server.properties"), "#комментарий\nmotd=old\npvp=true\n");
+        ServerTools.setProperties(dir, new java.util.LinkedHashMap<>(java.util.Map.of("motd", "Привет", "max-players", "5")));
+        var lines = Files.readAllLines(dir.resolve("server.properties"));
+        assertEquals("#комментарий", lines.get(0));
+        assertEquals("motd=\\u041f\\u0440\\u0438\\u0432\\u0435\\u0442", lines.get(1));
+        assertEquals("pvp=true", lines.get(2));
+        assertEquals("max-players=5", lines.get(3));
+        assertEquals("Привет", ServerTools.properties(dir).get("motd"));
+    }
 }

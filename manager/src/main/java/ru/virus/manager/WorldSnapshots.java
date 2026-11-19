@@ -14,15 +14,16 @@ import java.util.zip.ZipInputStream;
 import java.util.zip.ZipOutputStream;
 
 /**
- * Снимки мира тестового сервера: перед пересозданием мира и заменой плагина
- * все три измерения складываются в zip, и откатиться можно одной кнопкой.
+ * Снимки мира сервера: перед пересозданием мира и заменой плагина, кнопкой
+ * «Снимок сейчас» и по расписанию все три измерения складываются в zip, и
+ * откатиться можно одной кнопкой.
  *
- * <p>Снимаются только при остановленном сервере — иначе в архив попал бы
- * мир, записанный наполовину. Хранятся последние {@link #KEEP}.
+ * <p>Работающий сервер перед снимком сохраняет мир и не пишет его, пока
+ * архив собирается (см. {@link ServerCare#snapshot}). Хранятся последние {@link #KEEP}.
  */
 final class WorldSnapshots {
 
-    static final int KEEP = 5;
+    static final int KEEP = 10;
     private static final DateTimeFormatter STAMP = DateTimeFormatter.ofPattern("yyyy-MM-dd_HH-mm-ss");
 
     private WorldSnapshots() {
@@ -147,6 +148,8 @@ final class WorldSnapshots {
                 case "plugin" -> "перед заменой плагина";
                 case "new-world" -> "перед новым миром";
                 case "rollback" -> "перед откатом";
+                case "manual" -> "вручную";
+                case "auto" -> "автоснимок";
                 default -> tag.replace('-', ' ');
             };
             return when.format(DateTimeFormatter.ofPattern("dd.MM HH:mm")) + (why.isEmpty() ? "" : " · " + why);

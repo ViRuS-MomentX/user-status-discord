@@ -57,8 +57,27 @@ final class ProcessPage extends Ui.Card {
     private java.util.function.Function<ManagedProcess, Doctor> doctors = process -> null;
     private Consumer<String> cure = action -> { };
     private String doctorActionId = "";
-    /** Кнопки сервера Minecraft — отдельным рядом: в одну строку с остальными не влезают. */
+    /** Сервер Minecraft: три меню вместо ряда кнопок и строка «кто в игре». */
     private final javax.swing.JPanel serverButtons = Ui.transparent(new FlowLayout(FlowLayout.LEFT, 8, 0));
+    private final JButton worldMenu = Ui.button("Мир");
+    private final JButton pluginMenu = Ui.button("Плагин");
+    private final JButton settingsMenu = Ui.button("Настройки");
+    private final JLabel players = Ui.muted("", 12.5f);
+    private final JLabel serverInfo = Ui.muted("", 12.5f);
+    /** Плашка «сервер ещё не установлен». */
+    private final javax.swing.JPanel installBanner = Ui.transparent(new BorderLayout(14, 4));
+    private boolean installDismissed;
+    private java.util.function.Function<ManagedProcess, ServerCare> cares = process -> null;
+    private SpecSaver saver = spec -> { };
+    private java.nio.file.Path home = java.nio.file.Path.of(".");
+    /** Размер мира считается не на каждом обновлении — раз в полминуты, на рабочем потоке. */
+    private volatile long worldBytes = -1;
+    private long worldCountedAt;
+
+    /** Сохранить описание процесса (V.I.R.U.S. запишет его в processes.json). */
+    interface SpecSaver {
+        void save(ProcessSpec spec) throws java.io.IOException;
+    }
     /** Настройки zapret — только на его странице. */
     private final ZapretPanel zapretPanel;
     private final JTextField commandLine = new JTextField();
@@ -74,6 +93,7 @@ final class ProcessPage extends Ui.Card {
     ProcessPage(MatrixBackground background, ExecutorService worker, Consumer<ManagedProcess> onEdit) {
         super(new BorderLayout(0, 14));
         this.worker = worker;
+        this.onEditProcess = onEdit;
         setBorder(BorderFactory.createEmptyBorder(20, 22, 20, 22));
         Ui.rippleThrough(this, background);
 
@@ -107,27 +127,36 @@ final class ProcessPage extends Ui.Card {
         files.addActionListener(e -> openFolder());
         secondary.add(files);
 
-        // Только у сервера Minecraft
-        newWorld.setIcon(Icons.of(Icons.Kind.RESTART, Theme.WARN));
-        newWorld.setToolTipText("Удалить все три измерения — сервер создаст новые");
+        // Только у сервера Minecraft: всё, кроме запуска, — в трёх меню
         newWorld.addActionListener(e -> recreateWorld());
-        plugin.setIcon(Icons.of(Icons.Kind.PLUS, Theme.ACCENT));
-        plugin.setToolTipText("Выбрать jar — прошлая сборка VirusSwords удалится, сервер перезапустится");
         plugin.addActionListener(e -> replacePlugin());
-        var serverCaption = Ui.caption("Сервер");
-        serverCaption.setBorder(BorderFactory.createEmptyBorder(0, 0, 0, 6));
-        serverButtons.add(serverCaption);
-        serverButtons.add(newWorld);
-        serverButtons.add(rollback);
-        serverButtons.add(plugin);
-        rollback.setIcon(Icons.of(Icons.Kind.UP, Theme.TEXT));
-        rollback.setToolTipText("Вернуть мир из снимка — их V.I.R.U.S. делает перед новым миром и заменой плагина");
         rollback.addActionListener(e -> rollbackWorld());
-        serverButtons.add(Box.createHorizontalStrut(14));
-        serverButtons.add(autoDeploy);
-        serverButtons.add(autoLabel);
-        autoDeploy.setToolTipText("Следить за папкой сборки: новый jar плагина — сервер сам перезапустится с ним");
         autoDeploy.onChange(this::toggleAutoDeploy);
+        worldMenu.setIcon(Icons.of(Icons.Kind.FOLDER, Theme.ACCENT));
+        worldMenu.setToolTipText("Снимки мира, откат, новый мир");
+        worldMenu.addActionListener(e -> worldPopup().show(worldMenu, 0, worldMenu.getHeight()));
+        pluginMenu.setIcon(Icons.of(Icons.Kind.PLUS, Theme.ACCENT));
+        pluginMenu.setToolTipText("Заменить плагин, взять свежий с GitHub, автообновление из сборки");
+        pluginMenu.addActionListener(e -> pluginPopup().show(pluginMenu, 0, pluginMenu.getHeight()));
+        settingsMenu.setIcon(Icons.of(Icons.Kind.GEAR, Theme.MUTED));
+        settingsMenu.setToolTipText("Память, автозапуск, свойства сервера, установка");
+        settingsMenu.addActionListener(e -> settingsPopup().show(settingsMenu, 0, settingsMenu.getHeight()));
+        players.setIcon(Icons.of(Icons.Kind.PLAY, Theme.MUTED));
+        players.setCursor(java.awt.Cursor.getPredefinedCursor(java.awt.Cursor.HAND_CURSOR));
+        players.setToolTipText("Клик — что сделать с игроком");
+        players.addMouseListener(new java.awt.event.MouseAdapter() {
+            @Override
+            public void mouseClicked(java.awt.event.MouseEvent e) {
+                playersPopup().show(players, 0, players.getHeight());
+            }
+        });
+        serverButtons.add(worldMenu);
+        serverButtons.add(pluginMenu);
+        serverButtons.add(settingsMenu);
+        serverButtons.add(Box.createHorizontalStrut(14));
+        serverButtons.add(players);
+        serverButtons.add(Box.createHorizontalStrut(10));
+        serverButtons.add(serverInfo);
         var mainRow = Ui.transparent(new BorderLayout(12, 0));
         mainRow.add(buttons, BorderLayout.WEST);
         mainRow.add(secondary, BorderLayout.EAST);
@@ -166,6 +195,7 @@ final class ProcessPage extends Ui.Card {
         top.add(head);
         top.add(Box.createVerticalStrut(10));
         top.add(note);
+        top.add(installBanner());
         top.add(doctorBanner());
 
         // Панель консоли: фильтр, уровни, очистка
@@ -472,6 +502,477 @@ final class ProcessPage extends Ui.Card {
         });
     }
 
+    // --- сервер Minecraft: меню, игроки, установка ------------------------------------
+
+    void servers(java.util.function.Function<ManagedProcess, ServerCare> cares, SpecSaver saver, java.nio.file.Path home) {
+        this.cares = cares;
+        this.saver = saver;
+        this.home = home;
+    }
+
+    private ServerCare care() {
+        return process == null ? null : cares.apply(process);
+    }
+
+    private static javax.swing.JMenuItem item(String text, Runnable action) {
+        var item = new javax.swing.JMenuItem(text);
+        item.addActionListener(e -> action.run());
+        return item;
+    }
+
+    private javax.swing.JPopupMenu worldPopup() {
+        var menu = new javax.swing.JPopupMenu();
+        menu.add(item("Снимок сейчас", this::snapshotNow)).setToolTipText(
+                "Сложить мир в архив — работающий сервер не останавливается");
+        menu.add(item("Откатить к снимку…", this::rollbackWorld));
+        var auto = new javax.swing.JMenu("Автоснимки");
+        var group = new ButtonGroup();
+        var care = care();
+        var current = care == null ? 0 : care.backupHours();
+
+        for (var hours : ServerCare.BACKUP_HOURS) {
+            var choice = new javax.swing.JRadioButtonMenuItem(hours == 0 ? "выключены" : "каждые " + hours + " ч",
+                    hours == current);
+            choice.addActionListener(e -> {
+                if (care != null) {
+                    care.backupHours(hours);
+                    notice(hours == 0 ? "Автоснимки выключены."
+                            : "Автоснимки: раз в " + hours + " ч, пока сервер работает. Хранятся последние "
+                            + WorldSnapshots.KEEP + ".");
+                }
+            });
+            group.add(choice);
+            auto.add(choice);
+        }
+
+        menu.add(auto);
+        menu.addSeparator();
+        menu.add(item("Пересоздать мир…", this::recreateWorld));
+        menu.add(item("Папка снимков", () -> openPath(WorldSnapshots.folder(process.workdir()))));
+        return menu;
+    }
+
+    private javax.swing.JPopupMenu pluginPopup() {
+        var menu = new javax.swing.JPopupMenu();
+        menu.add(item("Заменить jar…", this::replacePlugin));
+        menu.add(item("Скачать свежий с GitHub", this::pluginFromGithub));
+        var care = care();
+        var github = new javax.swing.JCheckBoxMenuItem("Брать с GitHub перед каждым запуском",
+                care != null && care.githubPlugin());
+        github.addActionListener(e -> {
+            if (care == null) {
+                return;
+            }
+
+            if (github.isSelected() && !ServerCloud.hasPluginToken(process.workdir())) {
+                JOptionPane.showMessageDialog(this, "<html>Нужен токен GitHub с доступом к релизам "
+                        + ServerCloud.PLUGIN_REPO + ".<br>Положи его в файл <b>" + ServerCloud.PLUGIN_TOKEN
+                        + "</b> в папке сервера (кнопка «Файлы») — тот же, что читает start.bat.</html>",
+                        Virus.NAME, JOptionPane.INFORMATION_MESSAGE);
+                github.setSelected(false);
+                return;
+            }
+
+            care.githubPlugin(github.isSelected());
+            notice(github.isSelected() ? "Перед каждым запуском сервер возьмёт свежую сборку плагина с GitHub."
+                    : "Плагин с GitHub больше не берётся.");
+        });
+        menu.add(github);
+        var watch = process == null ? null : watches.apply(process);
+        var build = new javax.swing.JCheckBoxMenuItem("Ставить новые сборки из папки сборки…",
+                watch != null && watch.chosen() != null);
+        build.setToolTipText(autoLabel.getToolTipText());
+        build.addActionListener(e -> toggleAutoDeploy(build.isSelected()));
+        menu.add(build);
+        return menu;
+    }
+
+    private javax.swing.JPopupMenu settingsPopup() {
+        var menu = new javax.swing.JPopupMenu();
+        var spec = process.spec();
+        var memory = new javax.swing.JMenu("Память");
+        var group = new ButtonGroup();
+        var current = ServerTools.memory(spec);
+
+        for (var gb : new int[] { 2, 3, 4, 6, 8, 12 }) {
+            var choice = new javax.swing.JRadioButtonMenuItem(gb + " ГБ", gb == current);
+            choice.addActionListener(e -> saveSpec(ServerTools.withMemory(process.spec(), gb),
+                    "Памяти серверу: " + gb + " ГБ — со следующего запуска."));
+            group.add(choice);
+            memory.add(choice);
+        }
+
+        menu.add(memory);
+        var autostart = new javax.swing.JCheckBoxMenuItem("Запускать вместе с V.I.R.U.S.", spec.autostart());
+        autostart.addActionListener(e -> {
+            var now = process.spec();
+            saveSpec(new ProcessSpec(now.id(), now.name(), now.command(), now.workdir(), autostart.isSelected(),
+                    now.restart(), now.supervised()), autostart.isSelected()
+                    ? "Сервер будет запускаться вместе с V.I.R.U.S. и работать в фоне." : "Сервер запускается только руками.");
+        });
+        menu.add(autostart);
+        var restartOnCrash = new javax.swing.JCheckBoxMenuItem("Поднимать после падения", spec.restart());
+        restartOnCrash.addActionListener(e -> {
+            var now = process.spec();
+            saveSpec(new ProcessSpec(now.id(), now.name(), now.command(), now.workdir(), now.autostart(),
+                    restartOnCrash.isSelected(), now.supervised()), restartOnCrash.isSelected()
+                    ? "Упавший сервер поднимется сам." : "Упавший сервер останется остановленным.");
+        });
+        menu.add(restartOnCrash);
+        menu.add(item("Свойства сервера…", this::editProperties));
+        menu.addSeparator();
+        var installed = ServerTools.installed(process.workdir());
+        menu.add(item(installed ? "Переустановить сервер VirusSwords…" : "Установить сервер VirusSwords…", this::install));
+        menu.add(item("Команда запуска…", () -> onEditProcess.accept(process)));
+        return menu;
+    }
+
+    private java.util.function.Consumer<ManagedProcess> onEditProcess = p -> { };
+
+    private javax.swing.JPopupMenu playersPopup() {
+        var menu = new javax.swing.JPopupMenu();
+        var care = care();
+        var online = care == null ? java.util.List.<String>of() : care.online();
+
+        if (online.isEmpty()) {
+            var none = new javax.swing.JMenuItem(process.state() == ManagedProcess.State.RUNNING
+                    ? "В игре никого" : "Сервер не запущен");
+            none.setEnabled(false);
+            menu.add(none);
+            return menu;
+        }
+
+        for (var name : online) {
+            var sub = new javax.swing.JMenu(name);
+            sub.add(item("Дать оператора", () -> command("op " + name)));
+            sub.add(item("Снять оператора", () -> command("deop " + name)));
+            sub.addSeparator();
+            sub.add(item("Творческий режим", () -> command("gamemode creative " + name)));
+            sub.add(item("Выживание", () -> command("gamemode survival " + name)));
+            sub.add(item("Наблюдатель", () -> command("gamemode spectator " + name)));
+            sub.addSeparator();
+            sub.add(item("Выгнать", () -> command("kick " + name)));
+            sub.add(item("Забанить…", () -> {
+                if (JOptionPane.showConfirmDialog(this, "Забанить " + name + "?", Virus.NAME,
+                        JOptionPane.OK_CANCEL_OPTION) == JOptionPane.OK_OPTION) {
+                    command("ban " + name);
+                }
+            }));
+            menu.add(sub);
+        }
+
+        return menu;
+    }
+
+    private void command(String line) {
+        if (process == null || !process.send(line)) {
+            Toolkit.getDefaultToolkit().beep();
+            notice("Сервер не запущен — команду отдать некому.");
+        }
+    }
+
+    private void saveSpec(ProcessSpec spec, String done) {
+        try {
+            saver.save(spec);
+            notice(done);
+            refresh();
+        } catch (java.io.IOException | RuntimeException e) {
+            JOptionPane.showMessageDialog(this, "Не сохранилось: " + e.getMessage(), Virus.NAME, JOptionPane.ERROR_MESSAGE);
+        }
+    }
+
+    private void openPath(java.nio.file.Path folder) {
+        try {
+            java.nio.file.Files.createDirectories(folder);
+
+            if (System.getProperty("os.name", "").toLowerCase().contains("win")) {
+                new ProcessBuilder("explorer.exe", folder.toString()).start();
+            } else {
+                java.awt.Desktop.getDesktop().open(folder.toFile());
+            }
+        } catch (java.io.IOException | RuntimeException e) {
+            JOptionPane.showMessageDialog(this, "Папка не открылась: " + e.getMessage() + "\n" + folder, Virus.NAME,
+                    JOptionPane.WARNING_MESSAGE);
+        }
+    }
+
+    /** Снимок мира прямо сейчас: работающий сервер не останавливается. */
+    private void snapshotNow() {
+        var care = care();
+
+        if (care == null) {
+            return;
+        }
+
+        notice("Снимаю мир…");
+        worker.submit(() -> {
+            try {
+                var zip = care.snapshot("manual");
+                SwingUtilities.invokeLater(() -> notice(zip == null ? "Мира ещё нет — снимать нечего."
+                        : "Снимок готов: " + WorldSnapshots.title(zip) + " (" + size(zip) + ")."));
+            } catch (java.io.IOException e) {
+                SwingUtilities.invokeLater(() -> notice("Снимок не сделан: " + e.getMessage()));
+            }
+        });
+    }
+
+    private static String size(java.nio.file.Path file) {
+        try {
+            return human(java.nio.file.Files.size(file));
+        } catch (java.io.IOException e) {
+            return "?";
+        }
+    }
+
+    static String human(long bytes) {
+        if (bytes < 1024 * 1024) {
+            return Math.max(1, bytes / 1024) + " КБ";
+        }
+
+        if (bytes < 1024L * 1024 * 1024) {
+            return bytes / (1024 * 1024) + " МБ";
+        }
+
+        return String.format(java.util.Locale.ROOT, "%.1f ГБ", bytes / (1024.0 * 1024 * 1024)).replace('.', ',');
+    }
+
+    private void pluginFromGithub() {
+        var care = care();
+
+        if (care == null) {
+            return;
+        }
+
+        if (!ServerCloud.hasPluginToken(process.workdir())) {
+            JOptionPane.showMessageDialog(this, "<html>Нужен токен GitHub с доступом к релизам " + ServerCloud.PLUGIN_REPO
+                    + ".<br>Положи его в файл <b>" + ServerCloud.PLUGIN_TOKEN + "</b> в папке сервера (кнопка «Файлы»).</html>",
+                    Virus.NAME, JOptionPane.INFORMATION_MESSAGE);
+            return;
+        }
+
+        withServerStopped("обновление плагина", false, folder -> {
+            var result = care.updatePlugin();
+            return result == null ? "На сервере уже последняя сборка плагина." : result;
+        });
+    }
+
+    /**
+     * Поставить сервер VirusSwords из облака: архив server.zip из релиза
+     * server-files. Нынешний мир удаляется без снимка — он тестовый; плагины и
+     * их настройки остаются. Команда запуска — как на Linux: флаги Aikar.
+     */
+    private void install() {
+        if (process == null) {
+            return;
+        }
+
+        var again = ServerTools.installed(process.workdir());
+
+        if (JOptionPane.showConfirmDialog(this, "<html><b>" + (again ? "Переустановить" : "Установить")
+                        + " сервер VirusSwords?</b><br><br>Скачаю его с GitHub (Paper, настройки, операторы) и положу в папку сервера."
+                        + "<br>Нынешний мир удалится <b>без снимка</b> — он тестовый, сервер создаст новый."
+                        + "<br>Плагины и их настройки останутся. Сервер остановится и запустится снова, если работал.</html>",
+                Virus.NAME, JOptionPane.OK_CANCEL_OPTION, JOptionPane.QUESTION_MESSAGE) != JOptionPane.OK_OPTION) {
+            return;
+        }
+
+        var care = care();
+        var target = process;
+        withServerStopped("установка сервера", false, folder -> {
+            var zip = folder.resolve(".virus-download").resolve(ServerCloud.SERVER_ASSET);
+            ServerCloud.server(home, zip);
+            int count;
+
+            try {
+                count = ServerTools.install(folder, zip, true);
+            } finally {
+                java.nio.file.Files.deleteIfExists(zip);
+            }
+
+            var now = target.spec();
+            var gb = Math.max(4, ServerTools.memory(now));
+            var name = now.name().equals("Тестовый сервер") ? "Сервер VirusSwords" : now.name();
+            var tuned = new ProcessSpec(now.id(), name, ServerTools.tunedCommand(gb), now.workdir(), now.autostart(), true,
+                    true);
+            SwingUtilities.invokeAndWait(() -> {
+                try {
+                    saver.save(tuned);
+                } catch (java.io.IOException e) {
+                    notice("Команда запуска не сохранилась: " + e.getMessage());
+                }
+            });
+            var plugin = "";
+
+            if (care != null && ServerCloud.hasPluginToken(folder)) {
+                try {
+                    var result = care.updatePlugin();
+                    plugin = result == null ? " Плагин уже свежий." : " " + result;
+                } catch (java.io.IOException e) {
+                    plugin = " Плагин с GitHub не скачался: " + e.getMessage() + ".";
+                }
+            }
+
+            return "Сервер VirusSwords установлен: " + count + " файлов, память " + gb + " ГБ, мир будет новым." + plugin;
+        });
+    }
+
+    /** Самое нужное из server.properties — формой. */
+    private void editProperties() {
+        if (process == null) {
+            return;
+        }
+
+        var folder = process.workdir();
+        var props = ServerTools.properties(folder);
+        var motd = new JTextField(props.getOrDefault("motd", "A Minecraft Server"), 28);
+        var maxPlayers = new javax.swing.JSpinner(new javax.swing.SpinnerNumberModel(
+                parse(props.get("max-players"), 20), 1, 500, 1));
+        var view = new javax.swing.JSpinner(new javax.swing.SpinnerNumberModel(
+                parse(props.get("view-distance"), 10), 2, 32, 1));
+        var difficulty = new javax.swing.JComboBox<>(new String[] { "peaceful", "easy", "normal", "hard" });
+        difficulty.setSelectedItem(props.getOrDefault("difficulty", "easy"));
+        var gamemode = new javax.swing.JComboBox<>(new String[] { "survival", "creative", "adventure", "spectator" });
+        gamemode.setSelectedItem(props.getOrDefault("gamemode", "survival"));
+        var pvp = new javax.swing.JCheckBox("PvP", !"false".equals(props.get("pvp")));
+        var whitelist = new javax.swing.JCheckBox("Только по белому списку", "true".equals(props.get("white-list")));
+        var online = new javax.swing.JCheckBox("Только лицензия (online-mode)", !"false".equals(props.get("online-mode")));
+        var port = new javax.swing.JSpinner(new javax.swing.SpinnerNumberModel(
+                parse(props.get("server-port"), 25565), 1, 65535, 1));
+        port.setEditor(new javax.swing.JSpinner.NumberEditor(port, "#"));
+
+        var form = new javax.swing.JPanel(new java.awt.GridLayout(0, 2, 10, 8));
+        form.add(new JLabel("Описание в списке серверов"));
+        form.add(motd);
+        form.add(new JLabel("Игроков максимум"));
+        form.add(maxPlayers);
+        form.add(new JLabel("Сложность"));
+        form.add(difficulty);
+        form.add(new JLabel("Режим новичков"));
+        form.add(gamemode);
+        form.add(new JLabel("Дальность прорисовки, чанков"));
+        form.add(view);
+        form.add(new JLabel("Порт"));
+        form.add(port);
+        form.add(pvp);
+        form.add(whitelist);
+        form.add(online);
+        form.add(new JLabel(props.isEmpty() ? "Файла ещё нет — создам." : ""));
+
+        if (JOptionPane.showConfirmDialog(this, form, "Свойства сервера", JOptionPane.OK_CANCEL_OPTION,
+                JOptionPane.PLAIN_MESSAGE) != JOptionPane.OK_OPTION) {
+            return;
+        }
+
+        var changes = new java.util.LinkedHashMap<String, String>();
+        changes.put("motd", motd.getText().strip());
+        changes.put("max-players", String.valueOf(maxPlayers.getValue()));
+        changes.put("difficulty", String.valueOf(difficulty.getSelectedItem()));
+        changes.put("gamemode", String.valueOf(gamemode.getSelectedItem()));
+        changes.put("view-distance", String.valueOf(view.getValue()));
+        changes.put("server-port", String.valueOf(port.getValue()));
+        changes.put("pvp", String.valueOf(pvp.isSelected()));
+        changes.put("white-list", String.valueOf(whitelist.isSelected()));
+        changes.put("online-mode", String.valueOf(online.isSelected()));
+
+        try {
+            ServerTools.setProperties(folder, changes);
+        } catch (java.io.IOException e) {
+            JOptionPane.showMessageDialog(this, "Не сохранилось: " + e.getMessage(), Virus.NAME, JOptionPane.ERROR_MESSAGE);
+            return;
+        }
+
+        var running = process.state() == ManagedProcess.State.RUNNING;
+
+        if (running && JOptionPane.showConfirmDialog(this, "Свойства сохранены. Перезапустить сервер, чтобы они применились?",
+                Virus.NAME, JOptionPane.YES_NO_OPTION) == JOptionPane.YES_OPTION) {
+            act(ManagedProcess::restart);
+        }
+
+        notice("Свойства сервера сохранены" + (running ? "." : " — применятся при запуске."));
+    }
+
+    private static int parse(String value, int fallback) {
+        try {
+            return value == null ? fallback : Integer.parseInt(value.strip());
+        } catch (NumberFormatException e) {
+            return fallback;
+        }
+    }
+
+    private javax.swing.JComponent installBanner() {
+        var title = Ui.label("Сервер VirusSwords ещё не установлен", Theme.ui.deriveFont(Font.BOLD, 14f), Theme.ACCENT);
+        var text = Ui.muted("Скачаю его с GitHub одной кнопкой. Нынешний мир тестовый — он удалится без снимка.", 13f);
+        var go = Ui.primary("Установить");
+        go.addActionListener(e -> install());
+        var later = Ui.ghost("Не сейчас");
+        later.addActionListener(e -> {
+            installDismissed = true;
+            installBanner.setVisible(false);
+        });
+        var texts = Ui.transparent(new BorderLayout(0, 4));
+        texts.add(title, BorderLayout.NORTH);
+        texts.add(text, BorderLayout.CENTER);
+        var buttons = Ui.transparent(new FlowLayout(FlowLayout.RIGHT, 8, 0));
+        buttons.add(go);
+        buttons.add(later);
+        installBanner.setOpaque(true);
+        installBanner.setBackground(new java.awt.Color(0x0C, 0x22, 0x18));
+        installBanner.setBorder(BorderFactory.createCompoundBorder(
+                BorderFactory.createLineBorder(Theme.alpha(Theme.ACCENT, 110)),
+                BorderFactory.createEmptyBorder(10, 14, 10, 14)));
+        installBanner.add(texts, BorderLayout.CENTER);
+        installBanner.add(buttons, BorderLayout.EAST);
+        installBanner.setVisible(false);
+        var wrap = Ui.transparent(new BorderLayout());
+        wrap.setBorder(BorderFactory.createEmptyBorder(10, 0, 0, 0));
+        wrap.add(installBanner, BorderLayout.CENTER);
+        wrap.setAlignmentX(LEFT_ALIGNMENT);
+        return wrap;
+    }
+
+    /** Строка сервера: кто в игре, память, размер мира. */
+    private void refreshServer(boolean server) {
+        installBanner.setVisible(server && !installDismissed && !ServerTools.installed(process.workdir()));
+        edit.setVisible(!server);
+
+        if (!server) {
+            return;
+        }
+
+        var care = care();
+        var online = care == null ? java.util.List.<String>of() : care.online();
+        var running = process.state() == ManagedProcess.State.RUNNING;
+        players.setText(!running ? "сервер не запущен" : online.isEmpty() ? "в игре никого"
+                : "в игре " + online.size() + ": " + String.join(", ", online));
+        var parts = new java.util.ArrayList<String>();
+        var gb = ServerTools.memory(process.spec());
+
+        if (gb > 0) {
+            parts.add("память " + gb + " ГБ");
+        }
+
+        if (worldBytes > 0) {
+            parts.add("мир " + human(worldBytes));
+        }
+
+        if (care != null && care.backupHours() > 0) {
+            parts.add("автоснимки " + care.backupHours() + " ч");
+        }
+
+        if (care != null && care.busy()) {
+            parts.add("снимаю мир…");
+        }
+
+        serverInfo.setText(String.join("  ·  ", parts));
+        var now = System.currentTimeMillis();
+
+        if (now - worldCountedAt > 30_000) {
+            worldCountedAt = now;
+            var folder = process.workdir();
+            worker.submit(() -> worldBytes = ServerTools.worldSize(folder));
+        }
+    }
+
     private javax.swing.JComponent doctorBanner() {
         doctorAdvice.setLineWrap(true);
         doctorAdvice.setWrapStyleWord(true);
@@ -607,6 +1108,8 @@ final class ProcessPage extends Ui.Card {
         if (this.process != process) {
             this.process = process;
             seq = 0;
+            worldBytes = -1;
+            worldCountedAt = 0;
             filter.setText("");
             var all = process.log().since(0);
             console.replace(all);
@@ -652,6 +1155,7 @@ final class ProcessPage extends Ui.Card {
         showInputHint();
         var server = ServerTools.isServer(process.spec());
         serverButtons.setVisible(server);
+        refreshServer(server);
         var isZapret = Zapret.ID.equals(process.spec().id());
 
         if (isZapret && !zapretPanel.isVisible() || isZapret && this.zapretFor != process) {
@@ -682,7 +1186,13 @@ final class ProcessPage extends Ui.Card {
             parts.add("код выхода " + json.get("exitCode"));
         }
 
-        parts.add(String.valueOf(json.get("commandLine")));
+        // У сервера команда с флагами Java длинная — хватит имени jar; целиком она в подсказке
+        if (server) {
+            var jar = ServerTools.serverJar(process.workdir());
+            parts.add(jar == null ? "jar сервера не найден" : jar.getFileName().toString());
+        } else {
+            parts.add(String.valueOf(json.get("commandLine")));
+        }
         meta.setText(String.join("   ·   ", parts));
         meta.setToolTipText(String.valueOf(json.get("commandLine")));
 

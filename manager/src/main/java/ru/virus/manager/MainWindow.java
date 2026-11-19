@@ -67,6 +67,7 @@ final class MainWindow extends JFrame {
     private final NavRow repliesRow;
     /** Автообновление плагина — у каждого сервера Minecraft своё. */
     private final Map<String, PluginWatch> watches = new java.util.concurrent.ConcurrentHashMap<>();
+    private final Map<String, ServerCare> cares = new java.util.concurrent.ConcurrentHashMap<>();
     /** Доктор у каждого процесса: узнаёт поломки по консоли. */
     private final Map<String, Doctor> doctors = new java.util.concurrent.ConcurrentHashMap<>();
     /** Прошлое состояние процессов — чтобы заметить падение. */
@@ -107,6 +108,10 @@ final class MainWindow extends JFrame {
 
         processPage = new ProcessPage(background, worker, this::editProcess);
         processPage.watches(this::watch);
+        processPage.servers(this::care, spec -> {
+            supervisor.put(spec);
+            refresh();
+        }, supervisor.home());
         processPage.doctors(this::doctor, this::cure);
         configPage = new ConfigPage(background, config, this::toast, this::configSaved);
         devicePage = new DevicePage(background, supervisor.home(), this::toast, this::bridgeApi);
@@ -843,6 +848,7 @@ final class MainWindow extends JFrame {
 
             rows.get(process.spec().id()).update(process, doctor(process).active(System.currentTimeMillis()));
             watch(process);
+            care(process);
         }
 
         // zapret упал — от администратора чиним сами: скачать, если нет, переставить службу и запустить снова
@@ -1143,6 +1149,23 @@ final class MainWindow extends JFrame {
             }));
             watch.start();
             return watch;
+        });
+    }
+
+    /** Забота о сервере: игроки, снимки, плагин с GitHub; null — процесс не сервер. */
+    private ServerCare care(ManagedProcess process) {
+        if (!ServerTools.isServer(process.spec())) {
+            return null;
+        }
+
+        return cares.computeIfAbsent(process.spec().id(), id -> {
+            var care = new ServerCare(process, (text, good) -> SwingUtilities.invokeLater(() -> {
+                toast(text);
+                process.log().add(java.time.LocalTime.now().format(java.time.format.DateTimeFormatter.ofPattern("HH:mm:ss"))
+                        + " [V.I.R.U.S.] " + (good ? "✓ " : "✗ ") + text);
+            }));
+            care.start();
+            return care;
         });
     }
 

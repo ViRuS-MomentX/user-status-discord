@@ -1,0 +1,19 @@
+name: Черновик — список файлов
+
+# Временный: печатает имена и размеры файлов черновика релиза, не скачивая их.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  list:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Файлы черновиков
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh api "repos/${{ github.repository }}/releases" \
+            --jq '.[] | select(.draft) | "release \(.id) name=\(.name // "") assets:", (.assets[] | "  \(.id)  \(.name)  \(.size) bytes  \(.content_type)")'

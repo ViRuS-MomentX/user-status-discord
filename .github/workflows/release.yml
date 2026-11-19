@@ -57,10 +57,18 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           git log -1 --format=%B > notes.txt
-          gh release create "build-$BUILD" out/V.I.R.U.S.zip \
-            --target "${{ github.sha }}" \
-            --title "V.I.R.U.S. — сборка $BUILD" \
-            --notes-file notes.txt --latest
+          # С тегом на коммите; не вышло (403 бывает, если в истории коммита есть правки workflow) —
+          # без --target: тег встанет на конец ветки по умолчанию. Текст ошибки печатаем, чтобы было видно причину.
+          if ! gh release create "build-$BUILD" out/V.I.R.U.S.zip \
+              --target "${{ github.sha }}" \
+              --title "V.I.R.U.S. — сборка $BUILD" \
+              --notes-file notes.txt --latest 2> err.txt; then
+            cat err.txt
+            echo "Повтор без --target"
+            gh release create "build-$BUILD" out/V.I.R.U.S.zip \
+              --title "V.I.R.U.S. — сборка $BUILD" \
+              --notes-file notes.txt --latest
+          fi
           # Старые сборки не копим: хватит десяти последних
           gh release list --limit 100 --json tagName --jq '.[].tagName' | grep '^build-' | tail -n +11 | \
             while read -r tag; do gh release delete "$tag" --yes --cleanup-tag; done

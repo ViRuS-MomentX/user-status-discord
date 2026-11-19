@@ -38,6 +38,9 @@ final class ServerCloud {
             .followRedirects(HttpClient.Redirect.NEVER)
             .build();
 
+    /** Адрес API GitHub; в тестах подменяется на свой сервер. */
+    static String api = "https://api.github.com";
+
     private ServerCloud() {
     }
 
@@ -78,7 +81,7 @@ final class ServerCloud {
 
     /** Ссылка API на файл релиза: только она отдаёт файл приватного репозитория по токену. */
     private static String asset(String repo, String tag, String name, String token, String howToFix) throws IOException {
-        var request = HttpRequest.newBuilder(URI.create("https://api.github.com/repos/" + repo + "/releases/tags/" + tag))
+        var request = HttpRequest.newBuilder(URI.create(api + "/repos/" + repo + "/releases/tags/" + tag))
                 .timeout(Duration.ofSeconds(20))
                 .header("Accept", "application/vnd.github+json")
                 .header("User-Agent", Virus.NAME);

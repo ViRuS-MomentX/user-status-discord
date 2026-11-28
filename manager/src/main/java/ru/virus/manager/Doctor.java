@@ -72,6 +72,11 @@ final class Doctor {
                     "Порт сервера занят",
                     "Скорее всего, работает вторая копия сервера. Останови лишнюю или поменяй server-port.",
                     "duplicates"),
+            new Rule("world-lock", Pattern.compile("(?i)session\\.lock|DirectoryLock|заблокирована другим процессом|"
+                    + "locked a portion of the file"), 1, 60_000L,
+                    "Мир сервера занят другой копией",
+                    "Осталась копия сервера без V.I.R.U.S. — она держит мир. Нажми «Убрать дубли» и запусти сервер снова.",
+                    "duplicates"),
             new Rule("memory", Pattern.compile("OutOfMemoryError"), 1, 10 * 60_000L,
                     "Не хватает памяти",
                     "Java упёрлась в предел памяти. Увеличь -Xmx в команде процесса (кнопка «Изменить»).",

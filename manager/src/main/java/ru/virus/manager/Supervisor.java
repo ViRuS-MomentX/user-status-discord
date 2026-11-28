@@ -123,7 +123,14 @@ final class Supervisor {
     }
 
     private ManagedProcess create(ProcessSpec spec) {
-        return new ManagedProcess(spec, home, java, home.resolve("logs").resolve(spec.id() + ".log"));
+        var process = new ManagedProcess(spec, home, java, home.resolve("logs").resolve(spec.id() + ".log"));
+        // Только для Java с jar: zapret и прокси — свои программы, их копии ищут они сами
+        process.orphanCheck = self -> {
+            if (SystemInfo.isWindows() && !Duplicates.jarsOf(self).isEmpty()) {
+                Duplicates.stopOrphans(this, self, self::say);
+            }
+        };
+        return process;
     }
 
     Path home() {

@@ -85,6 +85,8 @@ final class ManagedProcess {
 
     /** Что сделать перед каждым запуском (и перезапуском после падения). */
     private volatile Runnable beforeStart = () -> { };
+    /** Проверка «не осталась ли копия без V.I.R.U.S.» — ставит Supervisor. */
+    volatile java.util.function.Consumer<ManagedProcess> orphanCheck;
 
     void beforeStart(Runnable action) {
         this.beforeStart = action == null ? () -> { } : action;
@@ -204,6 +206,17 @@ final class ManagedProcess {
             system("Не запускаю: в " + workdir() + " нет jar сервера. Нажми «Файлы» и положи туда "
                     + "содержимое папки сервера (jar, plugins, world…).");
             return;
+        }
+
+        // Осталась копия этого процесса без V.I.R.U.S. — она держит его файлы; закрыть её
+        var orphans = orphanCheck;
+
+        if (orphans != null) {
+            try {
+                orphans.accept(this);
+            } catch (RuntimeException e) {
+                system("Не проверились оставшиеся копии: " + e.getMessage());
+            }
         }
 
         // Перед запуском — своё дело: серверу, например, поставить свежий плагин с GitHub
@@ -396,6 +409,10 @@ final class ManagedProcess {
     }
 
     /** Строка от самого V.I.R.U.S. — отличается от вывода процесса значком. */
+    void say(String text) {
+        system(text);
+    }
+
     private void system(String text) {
         log.add(LocalTime.now().format(CLOCK) + " [V.I.R.U.S.] ▸ " + text);
     }

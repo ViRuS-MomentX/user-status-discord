@@ -33,14 +33,71 @@ final class Duplicates {
         var jars = new LinkedHashSet<String>();
 
         for (var process : supervisor.all()) {
-            for (var part : process.spec().command()) {
-                if (part.toLowerCase().endsWith(".jar")) {
-                    jars.add(part.replace('\\', '/').replaceAll(".*/", "").toLowerCase());
-                }
+            jars.addAll(jarsOf(process));
+        }
+
+        return jars;
+    }
+
+    /** Jar одного процесса — с подставленным {jar}: у сервера Minecraft это paper-….jar в его папке. */
+    static Set<String> jarsOf(ManagedProcess process) {
+        var jars = new LinkedHashSet<String>();
+        List<String> command;
+
+        try {
+            command = process.resolvedCommand();
+        } catch (RuntimeException e) {
+            command = process.spec().command();
+        }
+
+        for (var part : command) {
+            var name = part.replace('\\', '/').replaceAll(".*/", "").replace("\"", "").toLowerCase();
+
+            if (name.endsWith(".jar") && !name.equals(".jar")) {
+                jars.add(name);
             }
         }
 
         return jars;
+    }
+
+    /**
+     * Перед запуском: копия этого же процесса, оставшаяся без V.I.R.U.S. (он
+     * упал или его закрыли силой, а сервер или бот остался работать), держит
+     * его файлы — мир сервера (session.lock), порт, токен. Её закрываем и ждём,
+     * пока Windows отпустит файлы, — иначе новый запуск падает с «файл
+     * заблокирован другим процессом».
+     *
+     * @return сколько копий закрыто
+     */
+    static int stopOrphans(Supervisor supervisor, ManagedProcess process, java.util.function.Consumer<String> say) {
+        var jars = jarsOf(process);
+
+        if (jars.isEmpty()) {
+            return 0;
+        }
+
+        var copies = pick(commandLines(), jars, ours(supervisor));
+
+        for (var copy : copies) {
+            say.accept("Осталась копия без V.I.R.U.S. (процесс " + copy.pid() + ", " + copy.what()
+                    + ") — она держит файлы, закрываю её.");
+        }
+
+        var killed = kill(copies);
+
+        // Файлы отпускаются, только когда процесс правда закончился
+        for (var copy : copies) {
+            ProcessHandle.of(copy.pid()).ifPresent(handle -> {
+                try {
+                    handle.onExit().get(15, TimeUnit.SECONDS);
+                } catch (Exception ignored) {
+                    // не дождались — попробуем запуститься всё равно
+                }
+            });
+        }
+
+        return killed;
     }
 
     /** Наши процессы и их дети, и сам V.I.R.U.S. — их не трогаем. */

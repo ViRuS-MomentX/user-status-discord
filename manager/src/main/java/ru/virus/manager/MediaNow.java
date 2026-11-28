@@ -71,7 +71,8 @@ final class MediaNow {
             Process process = null;
 
             try {
-                var encoded = java.util.Base64.getEncoder().encodeToString(script().getBytes(StandardCharsets.UTF_16LE));
+                var encoded = java.util.Base64.getEncoder().encodeToString(script().replace("%PARENT%", String.valueOf(ProcessHandle.current().pid()))
+                        .getBytes(StandardCharsets.UTF_16LE));
                 process = new ProcessBuilder("powershell.exe", "-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden",
                         "-ExecutionPolicy", "Bypass", "-EncodedCommand", encoded).redirectErrorStream(true).start();
                 process.getOutputStream().close();
@@ -240,6 +241,8 @@ final class MediaNow {
                 $manager = Await ([Windows.Media.Control.GlobalSystemMediaTransportControlsSessionManager]::RequestAsync()) ([Windows.Media.Control.GlobalSystemMediaTransportControlsSessionManager])
                 $last = ''
                 while ($true) {
+                  # V.I.R.U.S. закрылся или упал — помощник уходит сам, а не висит сиротой
+                  if (-not (Get-Process -Id %PARENT% -ErrorAction SilentlyContinue)) { exit }
                   try {
                     $session = $null
                     foreach ($s in $manager.GetSessions()) { if ($s.SourceAppUserModelId -match 'Spotify') { $session = $s } }

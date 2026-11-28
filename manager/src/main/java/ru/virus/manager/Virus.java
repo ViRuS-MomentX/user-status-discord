@@ -24,9 +24,6 @@ public final class Virus {
 
     static final String NAME = "V.I.R.U.S.";
 
-    /** Порт замка «одна копия». Бота голосовых каналов — 7373, этот рядом. */
-    static final int PORT = 7474;
-
     private static TrayIcon trayIcon;
 
     private Virus() {
@@ -40,11 +37,21 @@ public final class Virus {
             System.exit(1);
         }
 
-        var port = Integer.parseInt(System.getenv().getOrDefault("VIRUS_PORT", String.valueOf(PORT)));
-        var acquired = SingleInstance.acquire(port);
+        var home = home();
+        VirusLog.start(home);
+        SingleInstance acquired;
+
+        try {
+            acquired = SingleInstance.acquire(home, Virus::say);
+        } catch (SingleInstance.Stuck stuck) {
+            say(stuck.getMessage());
+            JOptionPane.showMessageDialog(null, stuck.getMessage(), NAME, JOptionPane.WARNING_MESSAGE);
+            return;
+        }
 
         if (acquired == null) {
-            // Уже работает — он сам покажет окно по нашей просьбе
+            // Уже работает и ответил — он сам покажет окно по нашей просьбе
+            say("V.I.R.U.S. уже запущен — попросил его показать окно.");
             return;
         }
 
@@ -57,11 +64,17 @@ public final class Virus {
             acquired.release();
 
             if (Admin.relaunch(Supervisor.findJavaw(), ownJar(), argList)) {
+                say("Перезапускаюсь от администратора.");
                 System.exit(0);
                 return;
             }
 
-            acquired = SingleInstance.acquire(port);
+            try {
+                acquired = SingleInstance.acquire(home, Virus::say);
+            } catch (SingleInstance.Stuck stuck) {
+                JOptionPane.showMessageDialog(null, stuck.getMessage(), NAME, JOptionPane.WARNING_MESSAGE);
+                return;
+            }
 
             if (acquired == null) {
                 return;
@@ -70,12 +83,15 @@ public final class Virus {
 
         var instance = acquired;
 
+        say("Запуск: сборка " + AutoUpdate.current() + (background ? ", в фоне" : "") + (Admin.is() ? ", от администратора" : "") + ".");
         Theme.install();
+        VirusLog.watchWindowThread(home);
 
-        var home = home();
         var supervisor = new Supervisor(home, Supervisor.findJava());
         var autostart = new Autostart(Autostart.windowsStartupFolder(), Supervisor.findJavaw(), ownJar());
         autostart.upgrade();
+        // Путь к Java меняется с её обновлением — скрипт автозапуска переписываем под текущий
+        autostart.repair();
 
         try {
             supervisor.load();
@@ -141,7 +157,7 @@ public final class Virus {
             }
 
             presence.close();
-            say("Останавливаю процессы…");
+            say("Выход: останавливаю процессы…");
             supervisor.stopAll();
             instance.release();
         }, "virus-shutdown"));
@@ -164,8 +180,7 @@ public final class Virus {
 
             window.refreshMissing();
 
-            // Без значка в трее спрятанное окно было бы не найти
-            if (!background || trayIcon == null) {
+            if (!background) {
                 window.reveal();
             }
 
@@ -183,7 +198,48 @@ public final class Virus {
             }
         });
 
+        // Значок в трее: при входе в Windows панель задач бывает ещё не готова — пробуем снова;
+        // пропал (перезапустился Проводник) — ставим заново. Без значка спрятанное окно не найти.
+        if (hasTray) {
+            var trayStarted = System.currentTimeMillis();
+            new javax.swing.Timer(5000, e -> {
+                if (trayIcon == null || !Arrays.asList(SystemTray.getSystemTray().getTrayIcons()).contains(trayIcon)) {
+                    var window = trayWindow;
+
+                    if (window != null && retryTray(window, quit)) {
+                        say("Значок в трее поставлен заново.");
+                    } else if (background && System.currentTimeMillis() - trayStarted > 60_000 && window != null && !window.isVisible()) {
+                        say("Значок в трее так и не встал — показываю окно.");
+                        window.reveal();
+                    }
+                }
+            }).start();
+        } else if (background) {
+            SwingUtilities.invokeLater(() -> {
+                if (trayWindow != null) {
+                    trayWindow.reveal();
+                }
+            });
+        }
+
         supervisor.startAutostart();
+    }
+
+    private static volatile MainWindow trayWindow;
+
+    /** Поставить значок ещё раз; true — получилось. */
+    private static boolean retryTray(MainWindow window, Runnable quit) {
+        try {
+            if (trayIcon != null) {
+                SystemTray.getSystemTray().remove(trayIcon);
+            }
+
+            trayIcon = null;
+            tray(window, quit);
+            return trayIcon != null;
+        } catch (Exception e) {
+            return false;
+        }
     }
 
     /** Первая строка статуса в Discord: сколько процессов работает. */
@@ -217,6 +273,7 @@ public final class Virus {
 
     /** Значок в трее: двойной клик — окно, правый — меню. */
     private static void tray(MainWindow window, Runnable quit) {
+        trayWindow = window;
         var menu = new PopupMenu();
         var open = new MenuItem("Открыть V.I.R.U.S.");
         open.addActionListener(event -> SwingUtilities.invokeLater(window::reveal));

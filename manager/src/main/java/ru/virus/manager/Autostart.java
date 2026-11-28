@@ -70,6 +70,11 @@ final class Autostart {
             if (run("schtasks", "/Create", "/F", "/TN", TASK, "/SC", "ONLOGON", "/RL", "HIGHEST", "/DELAY", "0000:15",
                     "/TR", "wscript.exe \"" + taskScript() + "\"") == 0) {
                 Files.deleteIfExists(startupFolder.resolve(FILE));
+                // Задача по умолчанию не стартует от батареи и снимается через 3 дня — убираем эти ограничения
+                run("powershell.exe", "-NoProfile", "-NonInteractive", "-Command",
+                        "$s = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries "
+                                + "-ExecutionTimeLimit ([TimeSpan]::Zero) -StartWhenAvailable -MultipleInstances IgnoreNew; "
+                                + "Set-ScheduledTask -TaskName '" + TASK + "' -Settings $s | Out-Null");
                 return;
             }
         }
@@ -89,6 +94,47 @@ final class Autostart {
         }
     }
 
+    /**
+     * Автозапуск включён, но скрипт устарел: Java обновилась и лежит по новому
+     * пути, V.I.R.U.S. переехал в другую папку, задача пропала — переписать.
+     * Иначе при входе в Windows скрипт запускает несуществующий файл, и
+     * V.I.R.U.S. просто не появляется.
+     */
+    void repair() {
+        if (!isSupported()) {
+            return;
+        }
+
+        try {
+            var expected = script();
+            var startup = startupFolder.resolve(FILE);
+
+            if (Files.isRegularFile(startup)) {
+                if (!expected.equals(Files.readString(startup, StandardCharsets.UTF_16LE))) {
+                    Files.writeString(startup, expected, StandardCharsets.UTF_16LE);
+                    Virus.say("Автозапуск: скрипт обновлён под текущие пути Java и V.I.R.U.S.");
+                }
+
+                return;
+            }
+
+            var task = taskScript();
+
+            if (taskExists()) {
+                if (!Files.isRegularFile(task) || !expected.equals(Files.readString(task, StandardCharsets.UTF_16LE))) {
+                    Files.writeString(task, expected, StandardCharsets.UTF_16LE);
+                    Virus.say("Автозапуск: скрипт задачи обновлён под текущие пути Java и V.I.R.U.S.");
+                }
+            } else if (Files.isRegularFile(task) && SystemInfo.isWindows() && Admin.is()) {
+                // Скрипт есть, а задачи нет (её удалили чистильщиком или сбросом) — ставим заново
+                enable();
+                Virus.say("Автозапуск: задача Планировщика пропала — поставил заново.");
+            }
+        } catch (IOException e) {
+            Virus.say("Автозапуск не проверился: " + e.getMessage());
+        }
+    }
+
     void disable() throws IOException {
         if (startupFolder != null) {
             Files.deleteIfExists(startupFolder.resolve(FILE));
@@ -96,6 +142,11 @@ final class Autostart {
 
         if (taskExists()) {
             run("schtasks", "/Delete", "/F", "/TN", TASK);
+        }
+
+        // Скрипт задачи — признак «автозапуск был включён», без него repair() не вернёт задачу
+        if (jar != null && jar.getParent() != null) {
+            Files.deleteIfExists(taskScript());
         }
     }
 
@@ -126,12 +177,15 @@ final class Autostart {
      * русские буквы в пути к папке.
      */
     String script() {
-        // --background: при входе в Windows панель не открывается сама, только значок в трее
-        var command = "\"\"" + javaw + "\"\" -jar \"\"" + jar + "\"\" --background";
-        return "﻿' Запускает V.I.R.U.S. при входе в Windows. Удалить файл — убрать автозапуск.\r\n"
+        // --background: при входе в Windows панель не открывается сама, только значок в трее.
+        // Java нет по старому пути (обновилась) — берём javaw из PATH, чтобы автозапуск не умирал молча.
+        return "\uFEFF' Запускает V.I.R.U.S. при входе в Windows. Удалить файл — убрать автозапуск.\r\n"
                 + "Set shell = CreateObject(\"WScript.Shell\")\r\n"
+                + "Set fso = CreateObject(\"Scripting.FileSystemObject\")\r\n"
+                + "java = \"" + javaw + "\"\r\n"
+                + "If Not fso.FileExists(java) Then java = \"javaw.exe\"\r\n"
                 + "shell.CurrentDirectory = \"" + jar.getParent() + "\"\r\n"
-                + "shell.Run \"" + command + "\", 0, False\r\n";
+                + "shell.Run \"\"\"\" & java & \"\"\" -jar \"\"" + jar + "\"\" --background\", 0, False\r\n";
     }
 
     /**

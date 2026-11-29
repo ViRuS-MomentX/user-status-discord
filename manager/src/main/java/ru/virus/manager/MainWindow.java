@@ -141,7 +141,7 @@ final class MainWindow extends JFrame {
         brand.add(logo);
         brand.add(titles);
 
-        autostartSwitch = new Ui.Switch(autostart.isEnabled());
+        autostartSwitch = new Ui.Switch(false);
         autostartSwitch.setToolTipText("Запускать V.I.R.U.S. при входе в Windows");
         autostartSwitch.onChange(this::setAutostart);
         var autostartLabel = Ui.muted("Автозапуск", 13.5f);
@@ -325,6 +325,17 @@ final class MainWindow extends JFrame {
         repliesRow.setToolTipText("Что говорил бот и как это оценить (Ctrl+3)");
         deviceRow.setToolTipText("Компьютер, подсветка, экраны корпуса, подставка сна (Ctrl+4)");
         configRow.setToolTipText("Настройки ботов: токены, каналы, участники (Ctrl+5)");
+
+        // Включён ли автозапуск — спрашиваем Планировщик в фоне, раз в полминуты (на потоке окна он подвешивал кнопки)
+        var autostartPoll = Executors.newSingleThreadScheduledExecutor(runnable -> {
+            var thread = new Thread(runnable, "virus-autostart-check");
+            thread.setDaemon(true);
+            return thread;
+        });
+        autostartPoll.scheduleWithFixedDelay(() -> {
+            var on = autostart.refreshCached();
+            SwingUtilities.invokeLater(() -> autostartSwitch.setOn(on));
+        }, 0, 30, java.util.concurrent.TimeUnit.SECONDS);
 
         new Timer(1000, e -> refresh()).start();
         new Timer(300, e -> {
@@ -862,6 +873,10 @@ final class MainWindow extends JFrame {
                 && !java.nio.file.Files.isRegularFile(new TgProxy(supervisor.home()).exe()))
                 .findFirst().ifPresent(process -> healTelegram());
 
+        // Сторожу — кого закрыть, если V.I.R.U.S. исчезнет не штатно
+        ChildGuard.update(all.stream().map(process -> process.toJson().get("pid"))
+                .filter(pid -> pid instanceof Number).map(pid -> ((Number) pid).longValue()).toList());
+
         // Что запущено — запомнить: после перезагрузки компьютера V.I.R.U.S. запустит это сам
         // Пока компьютер «спит» на подставке, остановленные процессы не забываем: после сна они вернутся
         if (!standAsleep) {
@@ -884,7 +899,7 @@ final class MainWindow extends JFrame {
             homePage.refresh();
         }
 
-        autostartSwitch.setOn(autostart.isEnabled());
+        autostartSwitch.setOn(autostart.enabledCached());
         var doing = tasksStore.all().stream().filter(task -> task.status == TaskStore.Status.DOING).count();
         tasksRow.setPill(doing > 0 ? String.valueOf(doing) : "", "Столько задач сейчас в работе");
     }
@@ -1225,18 +1240,24 @@ final class MainWindow extends JFrame {
     }
 
     private void setAutostart(boolean on) {
-        try {
-            if (on) {
-                autostart.enable();
-                toast("V.I.R.U.S. будет запускаться при входе в Windows");
-            } else {
-                autostart.disable();
-                toast("Автозапуск выключен");
+        // schtasks может думать секунды — не на потоке окна
+        worker.submit(() -> {
+            try {
+                if (on) {
+                    autostart.enable();
+                } else {
+                    autostart.disable();
+                }
+
+                SwingUtilities.invokeLater(() -> toast(on ? "V.I.R.U.S. будет запускаться при входе в Windows"
+                        : "Автозапуск выключен"));
+            } catch (IOException e) {
+                SwingUtilities.invokeLater(() -> {
+                    autostartSwitch.setOn(!on);
+                    toast("Не вышло: " + e.getMessage());
+                });
             }
-        } catch (IOException e) {
-            autostartSwitch.setOn(!on);
-            toast("Не вышло: " + e.getMessage());
-        }
+        });
     }
 
     /** Отчёт для разбора: собрать и показать, где лежит. */

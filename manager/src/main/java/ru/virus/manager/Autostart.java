@@ -49,6 +49,23 @@ final class Autostart {
     /** Задача Планировщика: запуск при входе сразу от администратора, без вопроса Windows. */
     static final String TASK = "V.I.R.U.S.";
 
+    /**
+     * Последний известный ответ «включён ли автозапуск». Окно смотрит сюда
+     * каждую секунду: спрашивать Планировщик (schtasks) так часто нельзя —
+     * пока он медлит, окно не отвечает на нажатия.
+     */
+    private volatile boolean cached;
+
+    boolean enabledCached() {
+        return cached;
+    }
+
+    /** Спросить по-настоящему и запомнить. Не на потоке окна. */
+    boolean refreshCached() {
+        cached = isEnabled();
+        return cached;
+    }
+
     boolean isEnabled() {
         return isSupported() && (Files.isRegularFile(startupFolder.resolve(FILE)) || taskExists());
     }
@@ -67,6 +84,8 @@ final class Autostart {
         if (SystemInfo.isWindows() && Admin.is()) {
             Files.writeString(taskScript(), script(), StandardCharsets.UTF_16LE);
 
+            cached = true;
+
             if (run("schtasks", "/Create", "/F", "/TN", TASK, "/SC", "ONLOGON", "/RL", "HIGHEST", "/DELAY", "0000:15",
                     "/TR", "wscript.exe \"" + taskScript() + "\"") == 0) {
                 Files.deleteIfExists(startupFolder.resolve(FILE));
@@ -81,6 +100,7 @@ final class Autostart {
 
         Files.createDirectories(startupFolder);
         Files.writeString(startupFolder.resolve(FILE), script(), StandardCharsets.UTF_16LE);
+        cached = true;
     }
 
     /** Был обычный автозапуск, а теперь есть права — переставить на задачу с правами администратора. */
@@ -136,6 +156,8 @@ final class Autostart {
     }
 
     void disable() throws IOException {
+        cached = false;
+
         if (startupFolder != null) {
             Files.deleteIfExists(startupFolder.resolve(FILE));
         }

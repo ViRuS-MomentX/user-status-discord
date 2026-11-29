@@ -75,6 +75,29 @@ class SingleInstanceTest {
     }
 
     @Test
+    void guardListsChildrenWithStartTimeAndScriptKillsOnlyThem() {
+        var me = ProcessHandle.current().pid();
+        var text = ChildGuard.lines(java.util.List.of(me, 999_999_999L));
+        assertTrue(text.startsWith(me + " "), text);
+        assertEquals(1, text.lines().count(), "несуществующий процесс не пишем");
+        var script = ChildGuard.script(42, Path.of("C:\\V.I.R.U.S\\logs\\children-42.txt"));
+        assertTrue(script.contains("Wait-Process -Id $parent") && script.contains("$parent = 42"));
+        assertTrue(script.contains("taskkill /PID $p[0] /T /F"));
+        assertTrue(script.contains("StartTime"), "чужой процесс с тем же номером не трогаем");
+    }
+
+    @Test
+    void autostartAnswerIsCachedForTheWindow(@TempDir Path startup) throws Exception {
+        var autostart = new Autostart(startup, "javaw", startup.resolve("virus.jar"));
+        assertFalse(autostart.enabledCached());
+        autostart.enable();
+        assertTrue(autostart.enabledCached(), "включили — окно видит сразу, без schtasks");
+        autostart.disable();
+        assertFalse(autostart.enabledCached());
+        assertFalse(autostart.refreshCached());
+    }
+
+    @Test
     void brokenInfoFileReadsAsNobody(@TempDir Path home) throws Exception {
         Files.writeString(home.resolve(SingleInstance.INFO), "мусор", StandardCharsets.UTF_8);
         assertEquals(null, SingleInstance.read(home.resolve(SingleInstance.INFO)));

@@ -2066,7 +2066,36 @@ final class DevicePage extends Ui.Card {
     }
 
     /** Цвет режима для ламп — как для устройства «одним цветом» в OpenRGB. */
+    /**
+     * Команды лампам и микрофону — в своём потоке: это запись в помощника
+     * PowerShell, и если он подвис (Bluetooth ждёт ответа лампы), запись
+     * встаёт. На потоке окна это вешало все кнопки. Пока прошлая команда не
+     * ушла, новую не копим — следующий кадр всё равно свежее.
+     */
+    private final java.util.concurrent.ExecutorService lampFeeder = java.util.concurrent.Executors.newSingleThreadExecutor(r -> {
+        var thread = new Thread(r, "virus-lamp-feed");
+        thread.setDaemon(true);
+        return thread;
+    });
+    private final java.util.concurrent.atomic.AtomicBoolean lampBusy = new java.util.concurrent.atomic.AtomicBoolean();
+
     private void feedLamps() {
+        if (!lampBusy.compareAndSet(false, true)) {
+            return;
+        }
+
+        lampFeeder.submit(() -> {
+            try {
+                feedLampsNow();
+            } catch (RuntimeException e) {
+                // лампа или микрофон не приняли кадр — следующий попробует снова
+            } finally {
+                lampBusy.set(false);
+            }
+        });
+    }
+
+    private void feedLampsNow() {
         var now = System.nanoTime();
         lampsTime += (now - lampsAt) / 1e9 * Math.max(1, Math.min(100, glow.speed)) / 50.0;
         lampsAt = now;
@@ -2285,11 +2314,11 @@ final class DevicePage extends Ui.Card {
 
         try {
             if (main) {
-                running.join(4000);
+                running.join(10_000);
             }
 
             if (side) {
-                stripsRunning.join(4000);
+                stripsRunning.join(10_000);
             }
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();

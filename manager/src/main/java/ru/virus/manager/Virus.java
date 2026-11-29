@@ -86,6 +86,7 @@ public final class Virus {
         say("Запуск: сборка " + AutoUpdate.current() + (background ? ", в фоне" : "") + (Admin.is() ? ", от администратора" : "") + ".");
         Theme.install();
         VirusLog.watchWindowThread(home);
+        ChildGuard.start(home);
 
         var supervisor = new Supervisor(home, Supervisor.findJava());
         var autostart = new Autostart(Autostart.windowsStartupFolder(), Supervisor.findJavaw(), ownJar());

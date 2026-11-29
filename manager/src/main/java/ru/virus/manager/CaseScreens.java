@@ -805,10 +805,13 @@ final class CaseScreens {
             brightness(brightness);
         }
 
-        void brightness(int percent) {
+        /** Сессию закрыли — кадры и яркость больше не шлём (устройство уже отпущено). */
+        private boolean closed;
+
+        synchronized void brightness(int percent) {
             level = percent;
 
-            if (strip) {
+            if (strip || closed) {
                 return;
             }
 
@@ -817,7 +820,13 @@ final class CaseScreens {
         }
 
         /** Кадр на экран; false — экран не принял (отключили или сбой). */
-        boolean show(BufferedImage image) throws IOException {
+        synchronized boolean show(BufferedImage image) throws IOException {
+            // Закрыть устройство посреди передачи — значит уронить всю программу в драйвере USB:
+            // show и close взаимно исключают друг друга, а после закрытия кадр просто не уходит
+            if (closed) {
+                return false;
+            }
+
             if (strip) {
                 return stripSend(link, image, level);
             }
@@ -827,14 +836,31 @@ final class CaseScreens {
         }
 
         @Override
-        public void close() {
+        public synchronized void close() {
+            if (closed) {
+                return;
+            }
+
+            closed = true;
             acksRunning = false;
 
             if (acks != null) {
+                // Ждём поток подтверждений до конца: он читает из устройства, и закрыть его под ним нельзя
+                var interrupted = Thread.interrupted();
+
                 try {
-                    acks.join(1500);
+                    acks.join(5000);
                 } catch (InterruptedException e) {
+                    interrupted = true;
+                }
+
+                if (interrupted) {
                     Thread.currentThread().interrupt();
+                }
+
+                if (acks.isAlive()) {
+                    // Так и не вышел — лучше не отпускать устройство, чем упасть
+                    return;
                 }
             }
 

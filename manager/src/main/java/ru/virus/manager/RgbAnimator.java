@@ -298,11 +298,7 @@ final class RgbAnimator {
             throws IOException {
         var checked = System.nanoTime() / 1_000_000;
         var start = System.nanoTime();
-        var time = 0.0;
-        var last = start;
-        var lastWall = System.currentTimeMillis();
-        // Приглушение (ночь, простой, блокировка) плывёт медленно, а не щёлкает
-        var dimShown = (double) Math.max(0, Math.min(100, settings.dim));
+        // Приглушение (ночь, простой, блокировка) плывёт медленно, а не щёлкает — см. loopFrames
         var places = canvas(animated, canvas, order);
         var sent = new Color[animated.size()][];
         var sentAt = new long[animated.size()];
@@ -313,6 +309,62 @@ final class RgbAnimator {
         var from = new Color[animated.size()][];
         var look = look();
         var fadeStart = -FADE_MS;
+        var modeAt = checked;
+        // Сторож соединения: запись в OpenRGB зависла (он не читает сокет) — рвём соединение,
+        // и режим переподключается сам. Раньше в таком случае цвет «застревал» до переподключения
+        var busySince = new java.util.concurrent.atomic.AtomicLong();
+        var watchdog = new Thread(() -> {
+            while (thread == me && !Thread.currentThread().isInterrupted()) {
+                try {
+                    Thread.sleep(1000);
+                } catch (InterruptedException e) {
+                    return;
+                }
+
+                var since = busySince.get();
+
+                if (since > 0 && System.currentTimeMillis() - since > STUCK_MS) {
+                    status.accept("OpenRGB перестал принимать цвет — переподключаюсь.");
+
+                    try {
+                        rgb.close();
+                    } catch (IOException ignored) {
+                        // и так рвём
+                    }
+
+                    return;
+                }
+            }
+        }, "virus-rgb-watchdog");
+        watchdog.setDaemon(true);
+        watchdog.start();
+
+        try {
+            loopFrames(rgb, animated, still, known, me, checked, start, places, sent, sentAt, stillSent, stillAt, shown, from,
+                    look, fadeStart, modeAt, busySince);
+        } finally {
+            watchdog.interrupt();
+        }
+    }
+
+    /** Запись в OpenRGB дольше этого — соединение зависло. */
+    static final long STUCK_MS = 3000;
+    /**
+     * Как часто заново включать устройствам режим «свой цвет» (Direct). Иные
+     * платы и контроллеры сами возвращаются к встроенному эффекту — и кадры
+     * перестают на них действовать, пока не переподключишься.
+     */
+    static final long REASSERT_MS = 30_000;
+
+    @SuppressWarnings("checkstyle:ParameterNumber")
+    private void loopFrames(OpenRgb rgb, List<OpenRgb.Device> animated, List<OpenRgb.Device> still, int known, Thread me,
+                            long checked, long start, List<List<OpenRgb.Place>> places, Color[][] sent, long[] sentAt,
+                            Color[] stillSent, long[] stillAt, Color[][] shown, Color[][] from, String look, long fadeStart,
+                            long modeAt, java.util.concurrent.atomic.AtomicLong busySince) throws IOException {
+        var time = 0.0;
+        var last = start;
+        var lastWall = System.currentTimeMillis();
+        var dimShown = (double) Math.max(0, Math.min(100, settings.dim));
 
         while (thread == me) {
             var now = System.nanoTime();
@@ -336,13 +388,28 @@ final class RgbAnimator {
             var millis = now / 1_000_000;
             var nextLook = look();
 
-            if (!nextLook.equals(look)) {
+            var changed = !nextLook.equals(look);
+
+            if (changed) {
                 look = nextLook;
                 fadeStart = millis;
 
                 for (var d = 0; d < animated.size(); d++) {
                     from[d] = shown[d];
                 }
+            }
+
+            // Поменяли цвет или режим, или давно не напоминали — заново включаем «свой цвет»:
+            // устройство могло тихо вернуться к встроенному эффекту
+            if (changed || millis - modeAt >= REASSERT_MS) {
+                modeAt = millis;
+                busySince.set(System.currentTimeMillis());
+
+                for (var device : animated) {
+                    rgb.customMode(device);
+                }
+
+                busySince.set(0);
             }
 
             var fade = (millis - fadeStart) / (double) FADE_MS;
@@ -365,7 +432,9 @@ final class RgbAnimator {
                 shown[d] = frame;
 
                 if (due(frame, sent[d], millis - sentAt[d], slow(device))) {
+                    busySince.set(System.currentTimeMillis());
                     rgb.leds(device, frame);
+                    busySince.set(0);
                     sent[d] = frame;
                     sentAt[d] = millis;
                 }
@@ -380,7 +449,9 @@ final class RgbAnimator {
                         100 + s)[0];
 
                 if (!color.equals(stillSent[s]) && millis - stillAt[s] >= STILL_MS) {
+                    busySince.set(System.currentTimeMillis());
                     rgb.paint(device, color);
+                    busySince.set(0);
                     stillSent[s] = color;
                     stillAt[s] = millis;
                 }

@@ -490,6 +490,31 @@ final class CaseScreens {
         return descriptor.idVendor() == VID_TURZX || descriptor.idVendor() == VID_TURZX_R;
     }
 
+    private static Context shared;
+    private static int usbResult = LibUsb.SUCCESS;
+
+    /**
+     * Один контекст libusb на всю программу: открывается один раз и не
+     * закрывается. Раньше каждый поиск, каждое табло и «Погасить всё»
+     * открывали и закрывали свой — а libusb в Windows падает, если это
+     * делают несколько потоков сразу, и роняет весь V.I.R.U.S. без выхода
+     * (боты при этом оставались работать). null — libusb не запустилась.
+     */
+    static synchronized Context usb() {
+        if (shared == null) {
+            var context = new Context();
+            usbResult = LibUsb.init(context);
+
+            if (usbResult != LibUsb.SUCCESS) {
+                return null;
+            }
+
+            shared = context;
+        }
+
+        return shared;
+    }
+
     /**
      * Какие экраны TURZX сейчас подключены — только по описанию USB, не
      * открывая их (работающему табло это не мешает). Для автопоиска: список
@@ -497,9 +522,9 @@ final class CaseScreens {
      */
     static List<String> present() {
         var found = new ArrayList<String>();
-        var context = new Context();
+        var context = usb();
 
-        if (LibUsb.init(context) != LibUsb.SUCCESS) {
+        if (context == null) {
             return found;
         }
 
@@ -519,7 +544,7 @@ final class CaseScreens {
                 LibUsb.freeDeviceList(list, true);
             }
         } finally {
-            LibUsb.exit(context);
+            // общий контекст USB не закрываем — см. usb()
         }
 
         found.sort(String::compareTo);
@@ -529,10 +554,10 @@ final class CaseScreens {
     /** Найти экраны и поздороваться с каждым. Программу JONSBO на это время надо закрыть. */
     static List<Screen> probe() {
         var found = new ArrayList<Screen>();
-        var context = new Context();
-        var result = LibUsb.init(context);
+        var context = usb();
+        var result = usbResult;
 
-        if (result != LibUsb.SUCCESS) {
+        if (context == null) {
             found.add(new Screen(0, 0, 0, 0, "USB", "", "libusb не запустилась: " + LibUsb.errorName(result)));
             return found;
         }
@@ -608,7 +633,7 @@ final class CaseScreens {
             }
         } finally {
             LibUsb.freeDeviceList(list, true);
-            LibUsb.exit(context);
+            // общий контекст USB не закрываем — см. usb()
         }
 
         return found;
@@ -616,9 +641,9 @@ final class CaseScreens {
 
     /** Показать картинку на экране (найденном по шине и адресу); вернёт, что пошло не так, или null. */
     static String show(Screen screen, BufferedImage image, int brightness) {
-        var context = new Context();
+        var context = usb();
 
-        if (LibUsb.init(context) != LibUsb.SUCCESS) {
+        if (context == null) {
             return "libusb не запустилась";
         }
 
@@ -691,7 +716,7 @@ final class CaseScreens {
             return e.getMessage();
         } finally {
             LibUsb.freeDeviceList(list, true);
-            LibUsb.exit(context);
+            // общий контекст USB не закрываем — см. usb()
         }
     }
 
@@ -701,7 +726,7 @@ final class CaseScreens {
      */
     static final class Session implements AutoCloseable {
 
-        private final Context context = new Context();
+        private final Context context = usb();
         private final DeviceList list = new DeviceList();
         private DeviceHandle handle;
         private Link link;
@@ -722,7 +747,7 @@ final class CaseScreens {
             level = brightness;
             var skip = nth;
 
-            if (LibUsb.init(context) != LibUsb.SUCCESS) {
+            if (context == null) {
                 throw new IOException("libusb не запустилась");
             }
 
@@ -871,7 +896,7 @@ final class CaseScreens {
             }
 
             LibUsb.freeDeviceList(list, true);
-            LibUsb.exit(context);
+            // общий контекст USB не закрываем — см. usb()
         }
     }
 

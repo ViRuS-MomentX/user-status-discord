@@ -98,6 +98,20 @@ class SingleInstanceTest {
     }
 
     @Test
+    void jobKillsManagedProcessesWhenVirusDies() {
+        var script = ProcessJob.script();
+        assertTrue(script.contains("0x2000"), "KILL_ON_JOB_CLOSE — закрыть всех вместе с V.I.R.U.S.");
+        assertTrue(script.contains("DuplicateHandle") && script.contains("CloseHandle(job)"),
+                "ручку держит только V.I.R.U.S., помощник свою закрывает");
+        assertTrue(script.contains("OpenProcess(0x0100 | 0x0001"), "для задания нужны SET_QUOTA и TERMINATE");
+        assertTrue(script.lines().anyMatch(line -> line.equals("'@")), "конец C#-вставки — с начала строки");
+        // Вне Windows ничего не делает и не ждёт
+        ProcessJob.startInBackground();
+        ProcessJob.add(ProcessHandle.current().pid());
+        assertFalse(ProcessJob.ready());
+    }
+
+    @Test
     void brokenInfoFileReadsAsNobody(@TempDir Path home) throws Exception {
         Files.writeString(home.resolve(SingleInstance.INFO), "мусор", StandardCharsets.UTF_8);
         assertEquals(null, SingleInstance.read(home.resolve(SingleInstance.INFO)));

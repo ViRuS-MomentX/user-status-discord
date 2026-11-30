@@ -87,6 +87,7 @@ public final class Virus {
         Theme.install();
         VirusLog.watchWindowThread(home);
         ChildGuard.start(home);
+        ProcessJob.startInBackground();
 
         var supervisor = new Supervisor(home, Supervisor.findJava());
         var autostart = new Autostart(Autostart.windowsStartupFolder(), Supervisor.findJavaw(), ownJar());

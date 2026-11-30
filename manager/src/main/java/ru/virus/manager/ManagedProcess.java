@@ -246,6 +246,9 @@ final class ManagedProcess {
         }
 
         process = started;
+        // В задание Windows: если V.I.R.U.S. исчезнет как угодно, Windows закроет и этот процесс
+        var pid = started.pid();
+        Thread.ofVirtual().start(() -> ProcessJob.add(pid));
         startedAt = System.currentTimeMillis();
         exitCode = null;
         note = "";

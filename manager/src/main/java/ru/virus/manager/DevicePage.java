@@ -1053,7 +1053,7 @@ final class DevicePage extends Ui.Card {
                 });
             });
         });
-        lampsRow.add(Ui.muted("Bluetooth-лампы и ленты (Lotus Lamp X, duoCo и подобные) повторяют режим", 12.5f));
+        lampsRow.add(Ui.muted("Bluetooth-лампы и ленты на стене (Lotus Lamp X, duoCo и подобные)", 12.5f));
         extras.add(left(lampsRow));
         extras.add(left(lampsStatus));
 
@@ -1078,9 +1078,11 @@ final class DevicePage extends Ui.Card {
         smartLife.setToolTipText("Забрать лампы из аккаунта Smart Life (нужен бесплатный проект на iot.tuya.com)");
         smartLife.addActionListener(e -> smartLife(tuyaSwitch));
         tuyaRow.add(smartLife);
-        tuyaRow.add(Ui.muted("лампы Smart Life / Tuya (Wi-Fi и Bluetooth) повторяют режим", 12.5f));
+        tuyaRow.add(Ui.muted("лампы Smart Life / Tuya (Wi-Fi и Bluetooth)", 12.5f));
         extras.add(left(tuyaRow));
         extras.add(left(tuyaStatus));
+        extras.add(Box.createVerticalStrut(8));
+        extras.add(left(ownLightPanel("Подсветка стены", "лампы Bluetooth и Smart Life", settings.wall, true)));
 
         // Кольцо микрофона Maono PD200X/PD200XS — повторяет цвет режима (у него 8 цветов и радуга)
         extras.add(Box.createVerticalStrut(10));
@@ -1099,9 +1101,12 @@ final class DevicePage extends Ui.Card {
         });
         var micRow = Ui.transparent(new FlowLayout(FlowLayout.LEFT, 8, 0));
         micRow.add(micSwitch);
-        micRow.add(Ui.muted("подсветка микрофона Maono PD200X/PD200XS повторяет цвет (у него 8 цветов и радуга)", 12.5f));
+        micRow.add(Ui.muted("подсветка микрофона Maono PD200X/PD200XS", 12.5f));
         extras.add(left(micRow));
         extras.add(left(micStatus));
+        extras.add(Box.createVerticalStrut(8));
+        extras.add(left(ownLightPanel("Подсветка микрофона", "у кольца 8 цветов — берётся ближайший, радужные режимы — его радуга",
+                settings.micLight, false)));
 
         // Одна кнопка — весь текст про zapret, микрофон и лампы, чтобы прислать его целиком
         extras.add(Box.createVerticalStrut(10));
@@ -2095,30 +2100,198 @@ final class DevicePage extends Ui.Card {
         });
     }
 
+    /**
+     * Своя подсветка группы: «как вся подсветка» или своя — включена ли,
+     * режим, цвет (и второй цвет), яркость. Меняется сразу, без кнопки.
+     */
+    private JComponent ownLightPanel(String title, String hint, OwnLight own, boolean twoColors) {
+        var card = new Ui.Card(new BorderLayout(0, 8), new Color(0x13, 0x1A, 0x17));
+        card.setBorder(BorderFactory.createEmptyBorder(10, 12, 10, 12));
+        var head = Ui.transparent(new FlowLayout(FlowLayout.LEFT, 8, 0));
+        head.add(Ui.label(title, Theme.ui.deriveFont(Font.BOLD, 13.5f), Theme.TEXT));
+        var group = new ButtonGroup();
+        var same = new JToggleButton("Как вся подсветка");
+        var mine = new JToggleButton("Своя");
+
+        for (var chip : List.of(same, mine)) {
+            chip.putClientProperty("JButton.buttonType", "roundRect");
+            chip.setFocusable(false);
+            Ui.hand(chip);
+            group.add(chip);
+            head.add(chip);
+        }
+
+        same.setSelected(own.follow);
+        mine.setSelected(!own.follow);
+        card.add(head, BorderLayout.NORTH);
+
+        var body = Ui.transparent(null);
+        body.setLayout(new BoxLayout(body, BoxLayout.Y_AXIS));
+
+        var onRow = Ui.transparent(new FlowLayout(FlowLayout.LEFT, 8, 0));
+        var on = new Ui.Switch(own.on);
+        on.onChange(value -> {
+            own.on = value;
+            settings.save();
+        });
+        onRow.add(on);
+        onRow.add(Ui.muted("горит", 12.5f));
+        onRow.add(Box.createHorizontalStrut(14));
+        onRow.add(Ui.muted("Режим", 12.5f));
+        var ids = MODE_GROUPS.values().stream().flatMap(List::stream).toList();
+        var modes = new javax.swing.JComboBox<String>(ids.stream().map(id -> SignalRgb.mode(id).name()).toArray(String[]::new));
+        modes.setSelectedIndex(Math.max(0, ids.indexOf(own.mode)));
+        modes.setMaximumRowCount(20);
+        modes.addActionListener(e -> {
+            own.mode = ids.get(Math.max(0, modes.getSelectedIndex()));
+            settings.save();
+        });
+        onRow.add(modes);
+        onRow.add(Box.createHorizontalStrut(14));
+        onRow.add(Ui.muted("Яркость", 12.5f));
+        var level = new JSlider(0, 100, own.brightness);
+        level.setOpaque(false);
+        level.setPreferredSize(new Dimension(140, 26));
+        var percent = Ui.muted(own.brightness + "%", 12.5f);
+        level.addChangeListener(e -> {
+            own.brightness = level.getValue();
+            percent.setText(level.getValue() + "%");
+
+            if (!level.getValueIsAdjusting()) {
+                settings.save();
+            }
+        });
+        onRow.add(level);
+        onRow.add(percent);
+        body.add(left(onRow));
+        body.add(Box.createVerticalStrut(6));
+
+        var colorRow = Ui.transparent(new FlowLayout(FlowLayout.LEFT, 6, 0));
+        colorRow.add(Ui.muted("Цвет", 12.5f));
+        var first = new Swatch(26);
+        first.setColor(own.color);
+        first.setToolTipText("Выбрать любой цвет");
+        first.addMouseListener(new MouseAdapter() {
+            @Override
+            public void mousePressed(MouseEvent e) {
+                var chosen = JColorChooser.showDialog(DevicePage.this, title + ": цвет", own.color);
+
+                if (chosen != null) {
+                    own.color = chosen;
+                    first.setColor(chosen);
+                    settings.save();
+                }
+            }
+        });
+        colorRow.add(first);
+
+        for (var preset : PRESETS) {
+            var small = new Swatch(20);
+            small.setColor(preset);
+            small.addMouseListener(new MouseAdapter() {
+                @Override
+                public void mousePressed(MouseEvent e) {
+                    own.color = preset;
+                    first.setColor(preset);
+                    settings.save();
+                }
+            });
+            colorRow.add(small);
+        }
+
+        if (twoColors) {
+            colorRow.add(Box.createHorizontalStrut(10));
+            colorRow.add(Ui.muted("Второй", 12.5f));
+            var second = new Swatch(26);
+            second.setColor(own.color2);
+            second.setToolTipText("Второй цвет — для «Переливов», «Звёзд» и подобных режимов");
+            second.addMouseListener(new MouseAdapter() {
+                @Override
+                public void mousePressed(MouseEvent e) {
+                    var chosen = JColorChooser.showDialog(DevicePage.this, title + ": второй цвет", own.color2);
+
+                    if (chosen != null) {
+                        own.color2 = chosen;
+                        second.setColor(chosen);
+                        settings.save();
+                    }
+                }
+            });
+            colorRow.add(second);
+        }
+
+        body.add(left(colorRow));
+        body.add(Box.createVerticalStrut(4));
+        body.add(left(Ui.muted(hint + ". Ночь, простой и «Погасить всё» действуют и здесь.", 12f)));
+
+        var followText = Ui.muted("Повторяет режим, цвет и яркость всей подсветки.", 12.5f);
+        var holder = Ui.transparent(null);
+        holder.setLayout(new BoxLayout(holder, BoxLayout.Y_AXIS));
+        holder.add(left(followText));
+        holder.add(left(body));
+        Runnable shownPart = () -> {
+            followText.setVisible(own.follow);
+            body.setVisible(!own.follow);
+            card.revalidate();
+            card.repaint();
+        };
+        shownPart.run();
+        same.addActionListener(e -> {
+            own.follow = true;
+            settings.save();
+            shownPart.run();
+        });
+        mine.addActionListener(e -> {
+            own.follow = false;
+            settings.save();
+            shownPart.run();
+        });
+        card.add(holder, BorderLayout.CENTER);
+        return card;
+    }
+
+    /** Что показывать группе: режим, цвета, яркость, вкл. — свои или как у всей подсветки. */
+    record Look(boolean on, int mode, Color color, Color color2, int brightness) {
+    }
+
+    /**
+     * Своя подсветка у стены или микрофона: свой режим, цвет и яркость, но
+     * ночь, простой и «Погасить всё» действуют и на них, как на всё остальное.
+     */
+    static Look look(OwnLight own, SignalRgb.Live glow, boolean allDark) {
+        if (own.follow) {
+            return new Look(glow.on && !allDark, glow.mode, glow.color, glow.color2, glow.on ? glow.effective() : 0);
+        }
+
+        var level = own.brightness * Math.max(0, Math.min(100, glow.dim)) / 100;
+        return new Look(own.on && !allDark && level > 0, own.mode, own.color, own.color2, level);
+    }
+
     private void feedLampsNow() {
         var now = System.nanoTime();
         lampsTime += (now - lampsAt) / 1e9 * Math.max(1, Math.min(100, glow.speed)) / 50.0;
         lampsAt = now;
+        var point = List.of(new OpenRgb.Place(0.5, 0.5, false));
 
         if (settings.maonoMic) {
             // У микрофона нет своего RGB: ближайший из 8 цветов, радужные режимы — его радуга
-            var base = Glow.frame(glow.mode, lampsTime, List.of(new OpenRgb.Place(0.5, 0.5, false)), glow.color,
-                    glow.color2, glow.cpu(), 100, true, 300)[0];
-            var level = glow.on ? glow.effective() : 0;
-            mic.apply(level > 0, level, MaonoMic.nearest(base, MaonoMic.rainbow(glow.mode)));
+            var look = look(settings.micLight, glow, settings.allDark);
+            var base = Glow.frame(look.mode(), lampsTime, point, look.color(), look.color2(), glow.cpu(), 100, true, 300)[0];
+            mic.apply(look.on() && look.brightness() > 0, look.brightness(), MaonoMic.nearest(base, MaonoMic.rainbow(look.mode())));
         }
 
         if (!settings.bleLamps && !settings.tuyaLamps) {
             return;
         }
 
-        var color = Glow.frame(glow.mode, lampsTime, List.of(new OpenRgb.Place(0.5, 0.5, false)), glow.color,
-                glow.color2, glow.cpu(), glow.effective(), glow.on, 300)[0];
+        var look = look(settings.wall, glow, settings.allDark);
+        var color = Glow.frame(look.mode(), lampsTime, point, look.color(), look.color2(), glow.cpu(), look.brightness(),
+                look.on(), 300)[0];
         var shown = RgbAnimator.overlay(new Color[] {color}, glow.flashColor,
                 glow.flashLevel(System.currentTimeMillis()))[0];
 
         if (settings.bleLamps) {
-            lamps.color(shown);
+            lamps.color(settings.allDark ? Color.BLACK : shown);
         }
 
         if (settings.tuyaLamps) {
@@ -4773,8 +4946,59 @@ final class DevicePage extends Ui.Card {
         }
     }
 
+    /**
+     * Своя подсветка для группы устройств (стена — лампы, микрофон): либо как
+     * вся подсветка, либо свой режим, цвет и яркость.
+     */
+    static final class OwnLight {
+        boolean follow = true;
+        boolean on = true;
+        int mode = 0;
+        Color color = Theme.ACCENT;
+        Color color2 = new Color(0x8A2BE2);
+        int brightness = 100;
+
+        Map<String, Object> toJson() {
+            var json = new LinkedHashMap<String, Object>();
+            json.put("follow", follow);
+            json.put("on", on);
+            json.put("mode", mode);
+            json.put("color", hex(color));
+            json.put("color2", hex(color2));
+            json.put("brightness", brightness);
+            return json;
+        }
+
+        static OwnLight of(Object value) {
+            var light = new OwnLight();
+
+            if (value instanceof Map<?, ?> json) {
+                light.follow = !Boolean.FALSE.equals(json.get("follow"));
+                light.on = !Boolean.FALSE.equals(json.get("on"));
+                light.mode = json.get("mode") instanceof Number n ? n.intValue() : 0;
+                light.brightness = json.get("brightness") instanceof Number n ? Math.max(0, Math.min(100, n.intValue())) : 100;
+
+                try {
+                    light.color = Color.decode(json.get("color") instanceof String c ? c : "#39FF8A");
+                    light.color2 = Color.decode(json.get("color2") instanceof String c ? c : "#8A2BE2");
+                } catch (NumberFormatException ignored) {
+                    // цвет испорчен — останется по умолчанию
+                }
+            }
+
+            return light;
+        }
+
+        private static String hex(Color color) {
+            return String.format("#%02X%02X%02X", color.getRed(), color.getGreen(), color.getBlue());
+        }
+    }
+
     /** Настройки страницы: device.json рядом с virus.jar. */
     static final class Settings {
+        /** Лампы на стене (Bluetooth и Smart Life) и кольцо микрофона — каждой свою подсветку или как у всех. */
+        OwnLight wall = new OwnLight();
+        OwnLight micLight = new OwnLight();
         Path file;
         String host = "127.0.0.1";
         String openRgb = "";
@@ -4911,6 +5135,8 @@ final class DevicePage extends Ui.Card {
                     settings.bleNames = json.get("bleNames") instanceof List<?> names
                             ? names.stream().map(String::valueOf).toList() : List.of();
                     settings.maonoMic = Boolean.TRUE.equals(json.get("maonoMic"));
+                    settings.wall = OwnLight.of(json.get("wallLight"));
+                    settings.micLight = OwnLight.of(json.get("micLight"));
                     settings.screenBoard = Boolean.TRUE.equals(json.get("screenBoard"));
                     settings.moreOpen = Boolean.TRUE.equals(json.get("moreOpen"));
                     settings.screenAuto = Boolean.TRUE.equals(json.get("screenAuto"));
@@ -5033,6 +5259,8 @@ final class DevicePage extends Ui.Card {
             json.put("bleLamps", bleLamps);
             json.put("bleNames", bleNames);
             json.put("maonoMic", maonoMic);
+            json.put("wallLight", wall.toJson());
+            json.put("micLight", micLight.toJson());
             json.put("screenBoard", screenBoard);
             json.put("moreOpen", moreOpen);
             json.put("screenAuto", screenAuto);

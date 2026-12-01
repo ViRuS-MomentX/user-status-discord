@@ -1218,6 +1218,44 @@ class DeviceTest {
     }
 
     @Test
+    void wallAndMicCanHaveTheirOwnLight(@org.junit.jupiter.api.io.TempDir java.nio.file.Path folder) throws Exception {
+        var glow = new SignalRgb.Live(() -> 0);
+        glow.on = true;
+        glow.mode = 3;
+        glow.color = java.awt.Color.GREEN;
+        glow.brightness = 80;
+        glow.dim = 50;
+
+        var follow = new DevicePage.OwnLight();
+        var same = DevicePage.look(follow, glow, false);
+        assertEquals(3, same.mode());
+        assertEquals(java.awt.Color.GREEN, same.color());
+        assertEquals(40, same.brightness(), "как вся подсветка — с её яркостью и ночью");
+
+        var own = new DevicePage.OwnLight();
+        own.follow = false;
+        own.mode = 0;
+        own.color = java.awt.Color.RED;
+        own.brightness = 100;
+        var mine = DevicePage.look(own, glow, false);
+        assertEquals(0, mine.mode());
+        assertEquals(java.awt.Color.RED, mine.color());
+        assertEquals(50, mine.brightness(), "своя яркость, но ночное приглушение действует");
+        assertFalse(DevicePage.look(own, glow, true).on(), "«Погасить всё» гасит и свою");
+        own.on = false;
+        assertFalse(DevicePage.look(own, glow, false).on());
+
+        // Сохраняется и читается обратно
+        var settings = DevicePage.Settings.load(folder.resolve("device.json"));
+        settings.micLight = own;
+        settings.save();
+        var again = DevicePage.Settings.load(folder.resolve("device.json"));
+        assertFalse(again.micLight.follow);
+        assertEquals(java.awt.Color.RED, again.micLight.color);
+        assertTrue(again.wall.follow, "у стены — как вся подсветка");
+    }
+
+    @Test
     void standGaugeSaysWhatIsGoingOn() {
         assertEquals("Подставка выключена", StandGauge.title(false, true, true, false));
         assertEquals("Плата не на связи", StandGauge.title(true, false, false, false));
